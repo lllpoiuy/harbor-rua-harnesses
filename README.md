@@ -2,29 +2,40 @@
 
 Standalone, paper-faithful **Harbor RUA (`robot-1`)** harness catalog — cleanly decoupled from the core `harbor` and `harbor-rua` repositories and from individual simulator packages (`harbor-rua-libero`, etc.).
 
-## Architecture: 3-Layer Separation
+## Architecture: 3-Layer Separation + Composable Harnesses
 
 | Layer | Owned By | Complexity | Contents |
 | --- | --- | --- | --- |
 | **Task** | Benchmark task (`instruction.md`) | O(tasks) | Natural-language goal & per-episode seed |
 | **Environment / Embodiment** | Simulator adapter (`EmbodimentSpec`) | O(benchmarks) | Devices, cameras, workspace bounds, calibration, and optional pure physical `metadata["environment_prompt"]` |
-| **Harness** | **This repository** | O(methods) | Model-facing tool surface / JSON protocol, observation encoding, orientation representation, history policy, and paper prompt |
+| **Harness** | **This repository** | O(methods) | Model-facing tool surface / JSON protocol, observation encoding, orientation representation, history policy, runtime deps, and paper prompt |
 
 Because each harness dynamically adapts to `obs.devices`, `spec.arm_names()`, `$arm_names`, `{embodiment_prompt}`, `{robot_api_md}`, and opt-in `{environment_prompt}`, a single harness works across **both single-arm (LIBERO, MockArm) and dual-arm (RoboDojo, RoboLab)** embodiments without per-task branching.
 
+When benchmark presets or per-task tweaks are needed, harnesses compose cleanly via:
+- **Static composition (`extends`)**: inherit from a base harness and layer reusable `mixins/` (`system_prompt_append`, tool additions/overrides, `remove_tools`, `runtime` union).
+- **Dynamic per-task overrides (`task_overrides`)**: match `task` with `fnmatch` globs (`libero/spatial/*`, etc.) inside `robot-1` at runtime.
+- **Declarative container deps (`runtime`)**: declare `check_imports`, `python_packages`, and optional `setup_command`; `robot-1` probes and ensures them before Turn 0.
+- **Zero-dependency persistent Python kernel**: `python_exec` tools with `persistent_kernel: true` automatically fall back to `harbor-rua`'s pure-stdlib Unix-socket Python worker when `harbor-rua[jupyter]` is not installed in the container.
+
 ## Available Harnesses
 
-| Harness | Path | Paper / Style | Response Mode | Single-Arm | Dual-Arm | Extra Container Deps |
+| Harness | Path | Paper / Style | Response Mode | Single-Arm | Dual-Arm | Runtime Deps |
 | --- | --- | --- | --- | :---: | :---: | --- |
 | **PEAR** | `harnesses/pear/harness.yaml` | `mit-han-lab/pear` (delta cm/rad JSON) | `json_block` | Yes | Yes | None |
-| **Code-as-Policies** | `harnesses/code_as_policy/harness.yaml` | HexaShell-style Python cells | `tool_calls` | Yes | Yes | `harbor-rua[jupyter]` |
+| **Code-as-Policies** | `harnesses/code_as_policy/harness.yaml` | HexaShell-style Python cells | `tool_calls` | Yes | Yes | `numpy`, `pillow` (auto-checked) |
 | **ZAP** | `harnesses/zap/harness.yaml` | arXiv:2610.35817 (5-tool ZAP deg) | `tool_calls` | Yes | Yes | None |
-| **RoboProbe / JustRUA** | `harnesses/roboprobe_justrua/harness.yaml` | RoboProbe L3 + JustRUA (20-step EEF) | `tool_calls` | Yes | Yes | `harbor-rua[jupyter]` |
-| **JustRUA (Flat Dual-Arm)** | `harnesses/roboprobe_justrua/dual_arm_flat.yaml` | Paper-exact `left_*` / `right_*` schema | `tool_calls` | No (`min_arms: 2`) | Yes | `harbor-rua[jupyter]` |
+| **RoboProbe / JustRUA** | `harnesses/roboprobe_justrua/harness.yaml` | RoboProbe L3 + JustRUA (20-step EEF) | `tool_calls` | Yes | Yes | Built-in stdlib kernel |
+| **JustRUA (Flat Dual-Arm)** | `harnesses/roboprobe_justrua/dual_arm_flat.yaml` | Paper-exact `left_*` / `right_*` schema | `tool_calls` | No (`min_arms: 2`) | Yes | Built-in stdlib kernel |
 | **Direct EEF** | `harnesses/direct_eef/harness.yaml` | Open-RUA pose + B-spline + gripper | `tool_calls` | Yes | Yes | None |
 | **Stitched Multi-View** | `harnesses/stitched_multiview/harness.yaml` | User visual & context hooks | `tool_calls` | Yes | Yes | None |
 
-> Optional paper-exact benchmark presets live under `harnesses/pear/presets/` (`libero.yaml`, `robodojo.yaml`) for reproducing paper-specific examples or running against older simulator images that do not yet populate `EmbodimentSpec.metadata["environment_prompt"]`.
+### Reusable Mixins (`mixins/`)
+
+- `mixins/python_scratchpad.yaml` — Adds a persistent `run_python` scratchpad tool (+ `numpy`/`pillow` runtime check) to any tool-calling harness.
+- `mixins/stitched_multiview.yaml` — Layers horizontal camera stitching + Turn-0/latest image retention hooks onto any harness.
+
+> Paper-exact benchmark presets live under `harnesses/pear/presets/` (`libero.yaml`, `robodojo.yaml`) using `extends: ../harness.yaml` + `system_prompt_append`.
 
 ## Usage with Harbor (`robot-1`)
 
@@ -35,8 +46,14 @@ harbor run --agent robot-1 --model openai/gpt-5.4 \
   --ak task=libero_spatial/0 --ak seed=0
 ```
 
-### Remote Harbor Server / TI-ONE (inline dict)
-Load any `harness.yaml` via `yaml.safe_load` and pass it directly as `agent.kwargs.harness` in your Harbor Job config — zero Harbor redeployment required.
+### Remote Harbor Server / TI-ONE (flat inline dict export)
+Export any harness (including `extends` presets and `--mixin` layers) into a single self-contained JSON/YAML dict and pass it directly as `agent.kwargs.harness`:
+
+```bash
+python scripts/export_inline_harness.py harnesses/direct_eef/harness.yaml \
+  --mixin mixins/python_scratchpad.yaml \
+  --name direct_eef_with_python
+```
 
 ## Testing
 

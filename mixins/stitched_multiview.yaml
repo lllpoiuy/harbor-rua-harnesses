@@ -1,0 +1,15 @@
+# Reusable mixin: horizontally stitches all camera views into one composite image
+# and keeps Turn 0 + latest composite image in conversation history.
+
+observation:
+  image_layout: interleaved_labeled
+  image_transform: ../harnesses/stitched_multiview/stitch_transform.py:stitch_cameras_horizontal
+
+context:
+  messages_transform: ../harnesses/stitched_multiview/stitch_transform.py:keep_first_and_latest_image
+
+system_prompt_append: |
+  ## STITCHED MULTI-VIEW OBSERVATION
+
+  Each turn provides ONE horizontally stitched composite image combining all camera
+  views from left to right.

@@ -1,0 +1,29 @@
+# Reusable mixin: adds a persistent Python scratchpad tool (`run_python`) to any tool-calling harness.
+# Works out of the box with harbor-rua's zero-dependency stdlib persistent kernel (or Jupyter if installed).
+
+runtime:
+  check_imports: [numpy, PIL]
+  python_packages: [numpy, pillow]
+  install_missing: true
+
+system_prompt_append: |
+  ## PYTHON SCRATCHPAD
+
+  You also have access to `run_python`, which executes Python cells in a persistent
+  in-container interpreter where variables and imports persist across turns. Use it
+  for 3D coordinate math, pixel projection, or image inspection (`numpy`, `PIL`).
+
+tools:
+  - name: run_python
+    description: Execute Python code in a persistent in-container kernel for geometry/vision calculations.
+    parameters:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: { type: string }
+    mapping:
+      target_kind: python_exec
+      code_arg: code
+      timeout_sec: 120
+      persistent_kernel: true

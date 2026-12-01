@@ -36,11 +36,13 @@ from harbor_rua.harness import (
     FormattedObservation,
     TextPart,
     load_harness,
+    resolve_harness_dict,
 )
 from harbor_rua.server.adapters import MockArmAdapter
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 HARNESSES_DIR = REPO_ROOT / "harnesses"
+MIXINS_DIR = REPO_ROOT / "mixins"
 
 
 def _make_robodojo_dual_arm_spec_and_obs() -> tuple[EmbodimentSpec, RobotObservation]:
@@ -402,3 +404,76 @@ def test_all_other_harnesses_work_on_single_and_dual_arm(tmp_path: Path) -> None
     )
     assert isinstance(stitched_act.action, PoseAction)
     assert validate_robot_action(stitched_act.action, dojo_spec) is None
+
+
+def test_mixins_composition_and_export_inline_script(tmp_path: Path) -> None:
+    import subprocess
+    import sys
+
+    single_spec = MockArmAdapter().spec()
+    dojo_spec, _ = _make_robodojo_dual_arm_spec_and_obs()
+
+    # 1. Compose direct_eef + python_scratchpad + stitched_multiview mixins
+    composed_yaml = tmp_path / "composed.yaml"
+    composed_yaml.write_text(
+        json.dumps(
+            {
+                "extends": [
+                    str(HARNESSES_DIR / "direct_eef" / "harness.yaml"),
+                    str(MIXINS_DIR / "python_scratchpad.yaml"),
+                    str(MIXINS_DIR / "stitched_multiview.yaml"),
+                ],
+                "name": "direct_eef_stitched_python",
+                "task_overrides": [
+                    {
+                        "match": "libero/spatial/*",
+                        "system_prompt_append": "Focus on spatial relations carefully.",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    composed = load_harness(composed_yaml)
+    assert isinstance(composed, DeclarativeHarnessCompiler)
+    assert composed.name == "direct_eef_stitched_python"
+    tool_names = [t.name for t in composed.config.tools]
+    assert "move_pose" in tool_names
+    assert "run_python" in tool_names
+    assert composed.config.runtime.check_imports == ["numpy", "PIL"]
+    assert "PYTHON SCRATCHPAD" in composed.config.system_prompt
+    assert "STITCHED MULTI-VIEW" in composed.config.system_prompt
+    check_compatibility(composed.requirements(), single_spec)
+    check_compatibility(composed.requirements(), dojo_spec)
+
+    # Task override specialization
+    specialized = composed.for_task("libero/spatial/0")
+    assert "Focus on spatial relations carefully." in specialized.config.system_prompt
+    assert composed.for_task("robodojo/cup") is composed
+
+    # 2. Flat inline export script CLI
+    out_file = tmp_path / "exported.json"
+    proc = subprocess.run(
+        [
+            sys.executable,
+            str(REPO_ROOT / "scripts" / "export_inline_harness.py"),
+            str(HARNESSES_DIR / "pear" / "presets" / "libero.yaml"),
+            "--output",
+            str(out_file),
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert proc.returncode == 0
+    exported = json.loads(out_file.read_text(encoding="utf-8"))
+    assert "extends" not in exported
+    assert "system_prompt_append" not in exported
+    assert exported["name"] == "pear_delta_libero"
+    reloaded = load_harness(exported)
+    assert "+y toward its right" in reloaded.render_system_prompt(single_spec)
+
+    # 3. Code-as-Policies declares runtime deps
+    cap_flat = resolve_harness_dict(HARNESSES_DIR / "code_as_policy" / "harness.yaml")
+    assert cap_flat["runtime"]["check_imports"] == ["numpy", "PIL"]
+    assert cap_flat["runtime"]["python_packages"] == ["numpy", "pillow"]
