@@ -1,0 +1,80 @@
+schema_version: rua-harness.v1
+name: stitched_multiview
+version: "0.3.0"
+description: >
+  User-authored visual & context hook harness: stitches all camera views side-by-side
+  via observation.image_transform and retains Turn 0 + latest image via
+  context.messages_transform.
+
+response_mode: tool_calls
+
+requirements:
+  required_actions: [pose, control]
+  min_arms: 1
+
+observation:
+  image_layout: interleaved_labeled
+  image_transform: stitch_transform.py:stitch_cameras_horizontal
+
+context:
+  messages_transform: stitch_transform.py:keep_first_and_latest_image
+
+sampling:
+  preserve_reasoning_in_history: false
+
+system_prompt: |
+  You see ONE horizontally stitched composite image combining all camera views from
+  left to right, followed by the robot state JSON. Command target end-effector poses
+  with move_arm and call finish when the task is complete.
+
+  {embodiment_prompt}
+
+  {environment_prompt}
+
+tools:
+  - name: move_arm
+    description: Move a robot arm to an absolute world pose (meters, degrees RPY).
+    required_action_kind: pose
+    parameters:
+      type: object
+      required: [arm, x, y, z]
+      additionalProperties: false
+      properties:
+        arm: { type: string, enum: "$arm_names" }
+        x: { type: number }
+        y: { type: number }
+        z: { type: number }
+        roll: { type: number, default: 180.0 }
+        pitch: { type: number, default: 0.0 }
+        yaw: { type: number, default: 0.0 }
+        gripper: { type: number, minimum: 0.0, maximum: 1.0 }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: pose
+        expected_state_version: {{ state_version | tojson }}
+        arms:
+          {{ args.get("arm", default_arm) }}:
+            mode: absolute
+            frame: world
+            pose:
+              position: [{{ args.x }}, {{ args.y }}, {{ args.z }}]
+              quaternion: {{ [args.get("roll", 180.0), args.get("pitch", 0.0), args.get("yaw", 0.0)] | rpy_deg_to_quat | tojson }}
+            gripper: {{ args.get("gripper") | tojson }}
+        guard:
+          profile: approach
+          max_control_steps: 25
+
+  - name: finish
+    description: Signal task completion.
+    parameters:
+      type: object
+      additionalProperties: false
+      properties:
+        summary: { type: string }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: control
+        op: finish
+        result_summary: {{ args.get("summary") | tojson }}

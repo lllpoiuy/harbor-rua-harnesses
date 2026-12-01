@@ -1,0 +1,58 @@
+schema_version: rua-harness.v1
+name: code_as_policy
+version: "0.3.0"
+description: >
+  HexaShell-style Code-as-Policies harness: persistent Jupyter Python cell kernel
+  driving harbor_rua.client.Robot with auto-generated robot_api.md and opt-in
+  environment physical facts.
+
+response_mode: tool_calls
+
+requirements:
+  required_actions: [pose, control]
+  min_arms: 1
+
+context:
+  max_image_turns: 4
+
+system_prompt: |
+  You are a Code-as-Policies Robot-Use Agent. Write concise Python cells using
+  `from harbor_rua.client import Robot`. Variables and imports persist across cells
+  within the episode. Call `robot.finish(...)` or the `finish` tool when done.
+
+  Tip: when using camera `intrinsic_k` and `t_world_from_optical` for 3D geometry
+  or triangulation, you can sanity-check your projection math by projecting the
+  known end-effector `grasp_site_pose.position` into the camera image first.
+
+  {robot_api_md}
+
+  {environment_prompt}
+
+tools:
+  - name: run_python
+    description: Execute a Python cell in a persistent Jupyter kernel with Robot SDK access.
+    parameters:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: { type: string }
+    mapping:
+      target_kind: python_exec
+      code_arg: code
+      timeout_sec: 120
+      persistent_kernel: true
+
+  - name: finish
+    description: Signal task completion.
+    parameters:
+      type: object
+      additionalProperties: false
+      properties:
+        summary: { type: string }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: control
+        op: finish
+        result_summary: {{ args.get("summary") | tojson }}

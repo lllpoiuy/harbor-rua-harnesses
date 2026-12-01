@@ -1,0 +1,128 @@
+schema_version: rua-harness.v1
+name: roboprobe_justrua_dual_arm_flat
+version: "0.3.0"
+description: >
+  Paper-exact flat dual-arm RoboProbe L3_Inspect_EEF + JustRUA variant (requires
+  2 arms): flat left_*/right_* parameters mapped dynamically to the two declared arm
+  names (supports both left/right and left_arm/right_arm embodiments).
+
+response_mode: tool_calls
+
+requirements:
+  required_actions: [pose, control]
+  min_arms: 2
+
+observation:
+  image_layout: interleaved_labeled
+  camera_label_template: "[Camera: {name}]"
+  template: |
+    {% for name, fb in obs.devices.items() %}
+    {% set ori = fb.grasp_site_pose.quaternion | quat_to_rpy_deg %}
+    {{ name }}_x={{ fb.grasp_site_pose.position[0] | round(4) }}
+    {{ name }}_y={{ fb.grasp_site_pose.position[1] | round(4) }}
+    {{ name }}_z={{ fb.grasp_site_pose.position[2] | round(4) }}
+    {{ name }}_roll_deg={{ ori.roll_deg | round(1) }}
+    {{ name }}_pitch_deg={{ ori.pitch_deg | round(1) }}
+    {{ name }}_yaw_deg={{ ori.yaw_deg | round(1) }}
+    {% if fb.gripper_measured is not none %}{{ name }}_gripper={{ fb.gripper_measured | round(2) }}{% endif %}
+    {% if fb.gripper_command is not none %}{{ name }}_gripper_command={{ fb.gripper_command | round(2) }}{% endif %}
+    {% endfor %}
+
+context:
+  max_image_turns: 8
+
+sampling:
+  preserve_reasoning_in_history: false
+
+system_prompt: |
+  Inspect camera images, robot state lines, and arrival errors. Use move_eef with
+  absolute world grasp-point dimensions (meters; degrees). Motions are truncated at
+  20 control steps so you can re-observe and correct in closed loop. You may also use
+  run_python in a persistent scratchpad to compute 3D geometry from camera matrices.
+
+  {embodiment_prompt}
+
+  {environment_prompt}
+
+tools:
+  - name: move_eef
+    description: >
+      Command absolute world-frame grasp-point targets for left and/or right arms in one call.
+      Omit an arm's keys to leave it untouched; omit *_gripper to preserve retained grip.
+    required_action_kind: pose
+    parameters:
+      type: object
+      additionalProperties: false
+      properties:
+        left_x: { type: number }
+        left_y: { type: number }
+        left_z: { type: number }
+        left_roll: { type: number }
+        left_pitch: { type: number }
+        left_yaw: { type: number }
+        left_gripper: { type: number, minimum: 0.0, maximum: 1.0 }
+        right_x: { type: number }
+        right_y: { type: number }
+        right_z: { type: number }
+        right_roll: { type: number }
+        right_pitch: { type: number }
+        right_yaw: { type: number }
+        right_gripper: { type: number, minimum: 0.0, maximum: 1.0 }
+    mapping:
+      target_kind: robot_action
+      template: |
+        {% set left_dev = "left_arm" if "left_arm" in arms else ("left" if "left" in arms else arms[0]) %}
+        {% set right_dev = "right_arm" if "right_arm" in arms else ("right" if "right" in arms else arms[1]) %}
+        kind: pose
+        expected_state_version: {{ state_version | tojson }}
+        arms:
+        {% for prefix, target_dev in [("left", left_dev), ("right", right_dev)] %}
+          {% set px = args.get(prefix ~ "_x") %}
+          {% set py = args.get(prefix ~ "_y") %}
+          {% set pz = args.get(prefix ~ "_z") %}
+          {% set gr = args.get(prefix ~ "_gripper") %}
+          {% if px is not none or gr is not none %}
+          {{ target_dev }}:
+            mode: absolute
+            frame: world
+            {% if px is not none and py is not none and pz is not none %}
+            pose:
+              position: [{{ px }}, {{ py }}, {{ pz }}]
+              quaternion: {{ [args.get(prefix ~ "_roll", 180.0), args.get(prefix ~ "_pitch", 0.0), args.get(prefix ~ "_yaw", 0.0)] | rpy_deg_to_quat | tojson }}
+            {% else %}
+            pose: null
+            {% endif %}
+            gripper: {{ gr | tojson }}
+          {% endif %}
+        {% endfor %}
+        guard:
+          profile: standard
+          max_control_steps: 20
+
+  - name: run_python
+    description: Run persistent Python geometry/image analysis code in the episode scratchpad.
+    parameters:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: { type: string }
+    mapping:
+      target_kind: python_exec
+      code_arg: code
+      timeout_sec: 60
+      persistent_kernel: true
+
+  - name: finish
+    description: Signal task completion.
+    parameters:
+      type: object
+      additionalProperties: false
+      properties:
+        summary: { type: string }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: control
+        op: finish
+        result_summary: {{ args.get("summary") | tojson }}

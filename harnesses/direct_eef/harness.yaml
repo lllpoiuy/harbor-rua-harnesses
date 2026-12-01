@@ -1,0 +1,126 @@
+schema_version: rua-harness.v1
+name: direct_eef
+version: "0.3.0"
+description: Direct EEF pose + B-spline trajectory + gripper + finish harness (Open-RUA style).
+
+requirements:
+  required_actions: [pose, device, control]
+  min_arms: 1
+
+system_prompt: |
+  You are a Robot-Use Agent controlling a physical robot via structured tools.
+  Inspect observations carefully, prefer small verifiable motions, and call finish when done.
+
+  {embodiment_prompt}
+
+  {environment_prompt}
+
+tools:
+  - name: move_pose
+    description: Move an arm end-effector to a target 3D pose (absolute world or delta).
+    required_action_kind: pose
+    parameters:
+      type: object
+      required: [arm, position]
+      additionalProperties: false
+      properties:
+        arm: { type: string, enum: "$arm_names" }
+        mode: { type: string, enum: [absolute, delta], default: absolute }
+        frame: { type: string, enum: [world, robot_root, tool], default: world }
+        position: { type: array, items: { type: number }, minItems: 3, maxItems: 3 }
+        quaternion_wxyz: { type: array, items: { type: number }, minItems: 4, maxItems: 4 }
+        rpy_rad: { type: array, items: { type: number }, minItems: 3, maxItems: 3 }
+        gripper: { type: number, minimum: 0.0, maximum: 1.0 }
+        profile: { type: string, enum: [standard, approach, precision], default: approach }
+        max_steps: { type: integer, minimum: 1, maximum: 200, default: 25 }
+    mapping:
+      target_kind: robot_action
+      template: |
+        {% if args.get("quaternion_wxyz") is not none %}
+          {% set q = args.quaternion_wxyz %}
+        {% elif args.get("rpy_rad") is not none %}
+          {% set q = args.rpy_rad | rpy_rad_to_quat %}
+        {% else %}
+          {% set q = identity_quat %}
+        {% endif %}
+        kind: pose
+        expected_state_version: {{ state_version | tojson }}
+        arms:
+          {{ args.get("arm", default_arm) }}:
+            mode: {{ args.get("mode", "absolute") }}
+            frame: {{ args.get("frame", "world") }}
+            pose:
+              position: {{ args.position | tojson }}
+              quaternion: {{ q | tojson }}
+            gripper: {{ args.get("gripper") | tojson }}
+        guard:
+          profile: {{ args.get("profile", "approach") }}
+          max_control_steps: {{ args.get("max_steps", 25) }}
+
+  - name: move_trajectory
+    description: Execute a smooth 3D pose trajectory (waypoints or clamped B-spline control points).
+    required_action_kind: trajectory
+    parameters:
+      type: object
+      required: [arm, points]
+      additionalProperties: false
+      properties:
+        arm: { type: string, enum: "$arm_names" }
+        representation: { type: string, enum: [waypoints, bspline_control_points], default: bspline_control_points }
+        points:
+          type: array
+          minItems: 1
+          items: { type: array, items: { type: number }, minItems: 7, maxItems: 7 }
+        grippers: { type: array, items: { type: [number, "null"] } }
+        num_samples: { type: integer, minimum: 2, maximum: 100, default: 16 }
+    mapping:
+      target_kind: robot_action
+      template: |
+        {% set dev = args.get("arm", default_arm) %}
+        kind: trajectory
+        expected_state_version: {{ state_version | tojson }}
+        space: eef_pose
+        representation: {{ args.get("representation", "bspline_control_points") }}
+        tracks:
+          {{ dev }}: {{ args.points | tojson }}
+        {% if args.get("grippers") is not none %}
+        grippers:
+          {{ dev }}: {{ args.grippers | tojson }}
+        {% endif %}
+        num_samples: {{ args.get("num_samples", 16) }}
+
+  - name: set_gripper
+    description: Set gripper jaw opening (0.0=closed, 1.0=open).
+    required_action_kind: device
+    parameters:
+      type: object
+      required: [arm, opening]
+      additionalProperties: false
+      properties:
+        arm: { type: string, enum: "$arm_names" }
+        opening: { type: number, minimum: 0.0, maximum: 1.0 }
+        steps: { type: integer, minimum: 1, maximum: 40, default: 6 }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: device
+        expected_state_version: {{ state_version | tojson }}
+        device: {{ args.get("arm", default_arm) }}
+        op: set_gripper
+        params:
+          opening: {{ args.opening }}
+        steps: {{ args.get("steps", 6) }}
+
+  - name: finish
+    description: End the episode once the task is complete.
+    parameters:
+      type: object
+      additionalProperties: false
+      properties:
+        summary: { type: string }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: control
+        op: finish
+        result_summary: {{ args.get("summary") | tojson }}

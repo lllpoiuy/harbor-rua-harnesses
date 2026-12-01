@@ -1,0 +1,129 @@
+schema_version: rua-harness.v1
+name: roboprobe_justrua
+version: "0.3.0"
+description: >
+  Embodiment-agnostic RoboProbe L3_Inspect_EEF + JustRUA harness: multi-arm move_eef
+  (20-step truncation) supporting any declared arm names, flat-line RPY-deg observations
+  with measured/commanded gripper feedback, and persistent local Jupyter scratchpad.
+
+response_mode: tool_calls
+
+requirements:
+  required_actions: [pose, control]
+  min_arms: 1
+
+observation:
+  image_layout: interleaved_labeled
+  camera_label_template: "[Camera: {name}]"
+  template: |
+    {% for name, fb in obs.devices.items() %}
+    {% set ori = fb.grasp_site_pose.quaternion | quat_to_rpy_deg %}
+    {{ name }}_x={{ fb.grasp_site_pose.position[0] | round(4) }}
+    {{ name }}_y={{ fb.grasp_site_pose.position[1] | round(4) }}
+    {{ name }}_z={{ fb.grasp_site_pose.position[2] | round(4) }}
+    {{ name }}_roll_deg={{ ori.roll_deg | round(1) }}
+    {{ name }}_pitch_deg={{ ori.pitch_deg | round(1) }}
+    {{ name }}_yaw_deg={{ ori.yaw_deg | round(1) }}
+    {% if fb.gripper_measured is not none %}{{ name }}_gripper={{ fb.gripper_measured | round(2) }}{% endif %}
+    {% if fb.gripper_command is not none %}{{ name }}_gripper_command={{ fb.gripper_command | round(2) }}{% endif %}
+    {% endfor %}
+
+context:
+  max_image_turns: 8
+
+sampling:
+  preserve_reasoning_in_history: false
+
+system_prompt: |
+  Inspect camera images, robot state lines, and arrival errors. Use move_eef with
+  absolute world grasp-point targets (meters; degrees RPY) keyed by the exact arm
+  names listed below. Motions are truncated at 20 control steps so you can re-observe
+  and correct in closed loop. Omit gripper to preserve the retained grip intent.
+  You may also use run_python in a persistent scratchpad to compute 3D geometry from
+  camera matrices.
+
+  {embodiment_prompt}
+
+  {environment_prompt}
+
+tools:
+  - name: move_eef
+    description: >
+      Command absolute world-frame grasp-point targets for one or more arms in one call.
+      Provide x, y, z (and roll, pitch, yaw in degrees) to move an arm; omit pose fields
+      to only change gripper; omit gripper to preserve retained grip.
+    required_action_kind: pose
+    parameters:
+      type: object
+      required: [arms]
+      additionalProperties: false
+      properties:
+        arms:
+          type: object
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            properties:
+              x: { type: number }
+              y: { type: number }
+              z: { type: number }
+              roll: { type: number }
+              pitch: { type: number }
+              yaw: { type: number }
+              gripper: { type: number, minimum: 0.0, maximum: 1.0 }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: pose
+        expected_state_version: {{ state_version | tojson }}
+        arms:
+        {% for arm_name, a in args.arms.items() %}
+          {% set px = a.get("x") %}
+          {% set py = a.get("y") %}
+          {% set pz = a.get("z") %}
+          {% set gr = a.get("gripper") %}
+          {% if px is not none or gr is not none %}
+          {{ arm_name }}:
+            mode: absolute
+            frame: world
+            {% if px is not none and py is not none and pz is not none %}
+            pose:
+              position: [{{ px }}, {{ py }}, {{ pz }}]
+              quaternion: {{ [a.get("roll", 180.0), a.get("pitch", 0.0), a.get("yaw", 0.0)] | rpy_deg_to_quat | tojson }}
+            {% else %}
+            pose: null
+            {% endif %}
+            gripper: {{ gr | tojson }}
+          {% endif %}
+        {% endfor %}
+        guard:
+          profile: standard
+          max_control_steps: 20
+
+  - name: run_python
+    description: Run persistent Python geometry/image analysis code in the episode scratchpad.
+    parameters:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code: { type: string }
+    mapping:
+      target_kind: python_exec
+      code_arg: code
+      timeout_sec: 60
+      persistent_kernel: true
+
+  - name: finish
+    description: Signal task completion.
+    parameters:
+      type: object
+      additionalProperties: false
+      properties:
+        summary: { type: string }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: control
+        op: finish
+        result_summary: {{ args.get("summary") | tojson }}

@@ -1,0 +1,158 @@
+schema_version: rua-harness.v1
+name: zap
+version: "0.4.0"
+description: >
+  Paper-faithful 5-tool ZAP harness (arXiv:2610.35817): simultaneous single/dual-arm
+  move_to with (slot_yaw, tilt, tilt_dir) deg, multi-arm set_gripper, change_query,
+  persistent update_todo, and done. Symmetric ZAP observations with embodiment and
+  opt-in environment facts.
+
+response_mode: tool_calls
+
+requirements:
+  required_actions: [pose, control]
+  min_arms: 1
+
+observation:
+  image_layout: after_text
+  camera_label_template: "[Camera: {name}]"
+  template: |
+    {% set devs = {} %}
+    {% for name, fb in obs.devices.items() %}
+      {% set ori = fb.grasp_site_pose.quaternion | quat_to_zap_deg %}
+      {% set _ = devs.update({name: {
+        "x_m": fb.grasp_site_pose.position[0] | round(4),
+        "y_m": fb.grasp_site_pose.position[1] | round(4),
+        "z_m": fb.grasp_site_pose.position[2] | round(4),
+        "slot_yaw_deg": ori.slot_yaw_deg | round(1),
+        "tilt_deg": ori.tilt_deg | round(1),
+        "tilt_dir_deg": ori.tilt_dir_deg | round(1),
+        "gripper_measured": (fb.gripper_measured | round(2)) if fb.gripper_measured is not none else none
+      }}) %}
+    {% endfor %}
+    {{ {
+      "devices": devs,
+      "harness_state": local_state
+    } | tojson_pretty }}
+
+context:
+  max_image_turns: 6
+
+sampling:
+  preserve_reasoning_in_history: false
+
+system_prompt: |
+  You control the robot using five minimal tools: move_to, set_gripper, change_query,
+  update_todo, and done. You may command one or more arms simultaneously in move_to
+  and set_gripper using the exact device names listed below. Orientation angles are
+  in degrees: slot_yaw_deg, tilt_deg (0=down, 90=horizontal), tilt_dir_deg — matching
+  the angles reported in every observation.
+
+  {embodiment_prompt}
+
+  {environment_prompt}
+
+tools:
+  - name: move_to
+    description: Move one or more arms to absolute world poses (meters) with ZAP angles (deg).
+    required_action_kind: pose
+    parameters:
+      type: object
+      required: [arms]
+      additionalProperties: false
+      properties:
+        arms:
+          type: object
+          additionalProperties:
+            type: object
+            required: [x, y, z, slot_yaw_deg, tilt_deg, tilt_dir_deg]
+            additionalProperties: false
+            properties:
+              x: { type: number }
+              y: { type: number }
+              z: { type: number }
+              slot_yaw_deg: { type: number }
+              tilt_deg: { type: number, minimum: 0.0, maximum: 180.0 }
+              tilt_dir_deg: { type: number }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: pose
+        expected_state_version: {{ state_version | tojson }}
+        arms:
+        {% for arm_name, a in args.arms.items() %}
+          {{ arm_name }}:
+            mode: absolute
+            frame: world
+            pose:
+              position: [{{ a.x }}, {{ a.y }}, {{ a.z }}]
+              quaternion: {{ [a.slot_yaw_deg, a.tilt_deg, a.tilt_dir_deg] | zap_deg_to_quat | tojson }}
+        {% endfor %}
+        guard:
+          profile: approach
+          max_control_steps: 30
+
+  - name: set_gripper
+    description: Set jaw opening (0.0=closed .. 1.0=open) for one or more arms simultaneously.
+    required_action_kind: pose
+    parameters:
+      type: object
+      required: [openings]
+      additionalProperties: false
+      properties:
+        openings:
+          type: object
+          additionalProperties: { type: number, minimum: 0.0, maximum: 1.0 }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: pose
+        expected_state_version: {{ state_version | tojson }}
+        arms:
+        {% for arm_name, opening in args.openings.items() %}
+          {{ arm_name }}:
+            pose: null
+            gripper: {{ opening }}
+        {% endfor %}
+        guard:
+          max_control_steps: 6
+
+  - name: change_query
+    description: Update object text descriptions tracked in harness state.
+    parameters:
+      type: object
+      required: [queries]
+      additionalProperties: false
+      properties:
+        queries: { type: array, items: { type: string } }
+    mapping:
+      target_kind: local_state
+      state_key: active_queries
+      value_arg: queries
+
+  - name: update_todo
+    description: Keep a short plan repeated in every observation even as older turns leave context.
+    parameters:
+      type: object
+      required: [todo]
+      additionalProperties: false
+      properties:
+        todo: { type: string }
+    mapping:
+      target_kind: local_state
+      state_key: todo
+      value_arg: todo
+
+  - name: done
+    description: End the episode when the task is complete.
+    parameters:
+      type: object
+      additionalProperties: false
+      properties:
+        summary: { type: string }
+    mapping:
+      target_kind: robot_action
+      template: |
+        kind: control
+        op: finish
+        result_summary: {{ args.get("summary") | tojson }}

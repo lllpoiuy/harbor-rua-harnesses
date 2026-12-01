@@ -1,0 +1,142 @@
+schema_version: rua-harness.v1
+name: pear_delta
+version: "0.5.0"
+description: >
+  Paper-faithful, embodiment-agnostic PEAR harness (mit-han-lab/pear): supports both
+  single-arm (e.g. LIBERO) and multi-arm (e.g. RoboDojo / RoboLab) embodiments via
+  dynamic isomorphic observation/action JSON (cm & rad), fenced json_block output
+  (no tool calling), and opt-in {environment_prompt} injection.
+
+response_mode: json_block
+json_block_tool: pear_step
+
+requirements:
+  required_actions: [pose]
+  min_arms: 1
+
+observation:
+  image_layout: after_text
+  camera_label_template: "[{name}]"
+  instruction_template: "## TASK\n\n{instruction}"
+  instruction_position: before_parts
+  turn_reminder: "The current camera frames follow. End your response with one json block containing the next action."
+  template: |
+    {% set max_grip_m = spec.metadata.get("gripper_max_width_m", 0.08) if spec is not none and spec.metadata is mapping else 0.08 %}
+    {% set parts = {} %}
+    {% for name, fb in obs.devices.items() %}
+      {% set bp = fb.metadata.get("base_frame_pose") if fb.metadata is mapping else none %}
+      {% if bp is mapping %}
+        {% set ax = (bp.x_m * 100.0) | round(1) %}
+        {% set ay = (bp.y_m * 100.0) | round(1) %}
+        {% set az = (bp.z_m * 100.0) | round(1) %}
+        {% set ar = bp.roll_rad | round(2) %}
+        {% set ap = bp.pitch_rad | round(2) %}
+        {% set aw = bp.yaw_rad | round(2) %}
+      {% else %}
+        {% set ori = fb.grasp_site_pose.quaternion | quat_to_rpy_rad %}
+        {% set ax = (fb.grasp_site_pose.position[0] * 100.0) | round(1) %}
+        {% set ay = (fb.grasp_site_pose.position[1] * 100.0) | round(1) %}
+        {% set az = (fb.grasp_site_pose.position[2] * 100.0) | round(1) %}
+        {% set ar = ori.roll | round(2) %}
+        {% set ap = ori.pitch | round(2) %}
+        {% set aw = ori.yaw | round(2) %}
+      {% endif %}
+      {% set _ = parts.update({
+        name: {"x": ax, "y": ay, "z": az, "roll": ar, "pitch": ap, "yaw": aw}
+      }) %}
+    {% endfor %}
+    {% for name, fb in obs.devices.items() %}
+      {% set g_key = "gripper" if name == "arm" else ((name[:-4] ~ "_gripper") if name.endswith("_arm") else (name ~ "_gripper")) %}
+      {% set gap_m = fb.metadata.get("gripper_gap_m") if fb.metadata is mapping else none %}
+      {% if gap_m is not none %}
+        {% set gw = (gap_m * 100.0) | round(1) %}
+      {% elif fb.gripper_measured is not none %}
+        {% set gw = (fb.gripper_measured * max_grip_m * 100.0) | round(1) %}
+      {% else %}
+        {% set gw = 0.0 %}
+      {% endif %}
+      {% set _ = parts.update({g_key: {"width": gw}}) %}
+    {% endfor %}
+    {{ parts | tojson }}
+
+context:
+  max_image_turns: 8
+
+sampling:
+  # Model-specific decoding params (temperature, top_p, reasoning_effort, etc.)
+  # are passed per-model via Robot1Options (--ak reasoning_effort=xhigh).
+  preserve_reasoning_in_history: false
+  max_consecutive_format_errors: 3
+
+system_prompt: |
+  You are controlling a robot. Each turn you see the robot's current state and its camera images, and you respond with the next action.
+
+  ## OBSERVATION
+
+  The robot is made of named parts, and each part has named quantities you can set. Every turn begins with the current value of every such quantity, grouped by part, followed by the camera images:
+
+  {"<part>": {"<quantity>": <value>, ...}, ...}
+
+  Lengths are in centimeters and angles in radians; any other quantity is a plain number. Nothing beyond these names is given about what each quantity corresponds to.
+
+  ## ACTION
+
+  The action changes the listed quantities by these amounts:
+
+  {"<part>": {"<quantity>": <change>, ...}, ...}
+
+  Write the change of every quantity for every part shown in the observation; 0 leaves a quantity as it is. Positive gripper width opens all the way, negative closes all the way, 0 holds.
+
+  ## EXECUTION
+
+  The action ends once every target is reached and the robot is at rest. If something keeps a target from being reached, the robot stops there and the action ends. Either way, you then receive the next observation.
+
+  ## RESPONSE FORMAT
+
+  End your response with exactly one fenced json block containing the action, and nothing after it:
+
+  ```json
+  <action>
+  ```
+
+  ## ENVIRONMENT
+
+  {embodiment_prompt}
+  {environment_prompt}
+
+tools:
+  - name: pear_step
+    description: Jinja2 compiler target for multi-arm PEAR fenced JSON blocks.
+    required_action_kind: pose
+    mapping:
+      target_kind: robot_action
+      template: |
+        {% set ctrl_frame = spec.metadata.get("pear_control_frame", "robot_root") if spec.metadata is mapping else "robot_root" %}
+        {% set step_cap = spec.metadata.get("pear_max_control_steps", 100) if spec.metadata is mapping else 100 %}
+        kind: pose
+        expected_state_version: {{ state_version | tojson }}
+        arms:
+        {% for arm_name in arms %}
+          {% set a = args.get(arm_name) %}
+          {% set g_key = "gripper" if arm_name == "arm" else ((arm_name[:-4] ~ "_gripper") if arm_name.endswith("_arm") else (arm_name ~ "_gripper")) %}
+          {% set g_obj = args.get(g_key) %}
+          {% set has_arm = a is mapping %}
+          {% set has_grip = g_obj is mapping and g_obj.get("width") is not none %}
+          {% if has_arm or has_grip %}
+            {% set w = (g_obj.get("width", 0.0) if has_grip else 0.0) | float %}
+          {{ arm_name }}:
+            mode: delta
+            frame: {{ ctrl_frame }}
+            {% if has_arm %}
+            pose:
+              position: [{{ (a.get("x", 0.0) | float) * 0.01 }}, {{ (a.get("y", 0.0) | float) * 0.01 }}, {{ (a.get("z", 0.0) | float) * 0.01 }}]
+              quaternion: {{ [a.get("roll", 0.0) | float, a.get("pitch", 0.0) | float, a.get("yaw", 0.0) | float] | rpy_rad_to_quat | tojson }}
+            {% else %}
+            pose: null
+            {% endif %}
+            gripper: {{ (1.0 if w > 0 else (0.0 if w < 0 else none)) | tojson }}
+          {% endif %}
+        {% endfor %}
+        guard:
+          profile: standard
+          max_control_steps: {{ step_cap }}
