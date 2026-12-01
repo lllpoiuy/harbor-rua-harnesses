@@ -1,5 +1,5 @@
 # Reusable mixin: adds a persistent Python scratchpad tool (`run_python`) to any tool-calling harness.
-# Works out of the box with harbor-rua's zero-dependency stdlib persistent kernel (or Jupyter if installed).
+# Works out of the box with harbor-rua's built-in zero-dependency persistent Python kernel.
 
 runtime:
   check_imports: [numpy, PIL]

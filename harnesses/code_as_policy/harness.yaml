@@ -2,10 +2,9 @@ schema_version: rua-harness.v1
 name: code_as_policy
 version: "0.3.0"
 description: >
-  HexaShell-style Code-as-Policies harness: persistent in-container Python cell kernel
-  (zero-dependency stdlib worker or Jupyter when installed) driving
-  harbor_rua.client.Robot with auto-generated robot_api.md and opt-in
-  environment physical facts.
+  HexaShell-style Code-as-Policies harness: zero-dependency persistent in-container
+  Python cell kernel driving harbor_rua.client.Robot with auto-generated robot_api.md
+  and opt-in environment physical facts.
 
 response_mode: tool_calls
 
@@ -36,7 +35,7 @@ system_prompt: |
 
 tools:
   - name: run_python
-    description: Execute a Python cell in a persistent Jupyter kernel with Robot SDK access.
+    description: Execute a Python cell in a persistent in-container Python kernel with Robot SDK access.
     parameters:
       type: object
       required: [code]

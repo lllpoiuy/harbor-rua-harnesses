@@ -15,8 +15,8 @@ Because each harness dynamically adapts to `obs.devices`, `spec.arm_names()`, `$
 When benchmark presets or per-task tweaks are needed, harnesses compose cleanly via:
 - **Static composition (`extends`)**: inherit from a base harness and layer reusable `mixins/` (`system_prompt_append`, tool additions/overrides, `remove_tools`, `runtime` union).
 - **Dynamic per-task overrides (`task_overrides`)**: match `task` with `fnmatch` globs (`libero/spatial/*`, etc.) inside `robot-1` at runtime.
-- **Declarative container deps (`runtime`)**: declare `check_imports`, `python_packages`, and optional `setup_command`; `robot-1` probes and ensures them before Turn 0.
-- **Zero-dependency persistent Python kernel**: `python_exec` tools with `persistent_kernel: true` automatically fall back to `harbor-rua`'s pure-stdlib Unix-socket Python worker when `harbor-rua[jupyter]` is not installed in the container.
+- **Declarative container deps (`runtime`)**: declare `check_imports`, `python_packages`, optional `pip_index_url`, and `setup_command`; `robot-1` probes and ensures them before Turn 0 (defaulting to stable China PyPI mirrors: Tsinghua TUNA + Aliyun/Tencent fallback).
+- **Zero-dependency persistent Python kernel**: `python_exec` tools with `persistent_kernel: true` run inside `harbor-rua`'s built-in pure-stdlib Unix-socket persistent Python worker — zero Jupyter or third-party kernel dependencies required.
 
 ## Available Harnesses
 

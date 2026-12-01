@@ -4,7 +4,7 @@ version: "0.3.0"
 description: >
   Embodiment-agnostic RoboProbe L3_Inspect_EEF + JustRUA harness: multi-arm move_eef
   (20-step truncation) supporting any declared arm names, flat-line RPY-deg observations
-  with measured/commanded gripper feedback, and persistent local Jupyter scratchpad.
+  with measured/commanded gripper feedback, and persistent local Python scratchpad.
 
 response_mode: tool_calls
 
