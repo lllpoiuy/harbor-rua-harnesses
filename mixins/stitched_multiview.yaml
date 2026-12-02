@@ -3,10 +3,10 @@
 
 observation:
   image_layout: interleaved_labeled
-  image_transform: ../harnesses/stitched_multiview/stitch_transform.py:stitch_cameras_horizontal
+  image_transform: builtin:stitch_cameras_horizontal
 
 context:
-  messages_transform: ../harnesses/stitched_multiview/stitch_transform.py:keep_first_and_latest_image
+  messages_transform: builtin:keep_first_and_latest_image
 
 system_prompt_append: |
   ## STITCHED MULTI-VIEW OBSERVATION

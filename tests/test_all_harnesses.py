@@ -477,3 +477,14 @@ def test_mixins_composition_and_export_inline_script(tmp_path: Path) -> None:
     cap_flat = resolve_harness_dict(HARNESSES_DIR / "code_as_policy" / "harness.yaml")
     assert cap_flat["runtime"]["check_imports"] == ["numpy", "PIL"]
     assert cap_flat["runtime"]["python_packages"] == ["numpy", "pillow"]
+
+    # 4. Every catalog harness & stitched_multiview mixin exports cleanly without local .py hooks
+    from harbor_rua.harness import find_local_file_hooks
+
+    for yaml_path in sorted(HARNESSES_DIR.rglob("*.yaml")):
+        flat = resolve_harness_dict(yaml_path)
+        assert find_local_file_hooks(flat) == [], (
+            f"{yaml_path} has non-portable local hooks: {find_local_file_hooks(flat)}"
+        )
+    composed_flat = resolve_harness_dict(composed_yaml)
+    assert find_local_file_hooks(composed_flat) == []

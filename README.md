@@ -39,20 +39,42 @@ When benchmark presets or per-task tweaks are needed, harnesses compose cleanly 
 
 ## Usage with Harbor (`robot-1`)
 
-### Local CLI
+### 1. Zero-Token Local Preview (`rua harness preview`)
+Validate rendered system prompt, tool schemas, stitched images, history pruning, and remote portability in 1 second without calling an LLM:
+
 ```bash
-harbor run --agent robot-1 --model openai/gpt-5.4 \
-  --ak harness=/path/to/harbor-rua-harnesses/harnesses/pear/harness.yaml \
-  --ak task=libero_spatial/0 --ak seed=0
+rua harness preview harnesses/stitched_multiview/harness.yaml \
+  --embodiment robodojo \
+  --out-dir /tmp/preview_out
 ```
 
-### Remote Harbor Server / TI-ONE (flat inline dict export)
-Export any harness (including `extends` presets and `--mixin` layers) into a single self-contained JSON/YAML dict and pass it directly as `agent.kwargs.harness`:
+### 2. Zero-Container Hot-Sim Local Debugging (`rua dev`)
+Run a single local episode against an ephemeral Mock adapter or a warm `rua-server` (`--server-url http://127.0.0.1:8765`, e.g. over SSH port-forwarding to a GPU box), then inspect the ATIF trajectory with `harbor view`:
 
 ```bash
-python scripts/export_inline_harness.py harnesses/direct_eef/harness.yaml \
+rua dev --harness harnesses/direct_eef/harness.yaml \
+  --mixin mixins/stitched_multiview.yaml \
+  --model openai/gpt-5.4 \
+  --server-url http://127.0.0.1:8765 \
+  --task libero_spatial/0 --seed 0
+```
+
+### 3. Remote Harbor Server / Production Submission (auto-inline)
+`harbor run --server https://harbor.pokebot.tech` automatically flattens local `harness` YAML paths and `harness_mixins` into a self-contained inline dict before submitting (rejecting non-portable local `.py` hooks early):
+
+```bash
+harbor run --server https://harbor.pokebot.tech \
+  -c job.yaml --agent robot-1 --model openai/gpt-5.4 \
+  --ak harness=harnesses/direct_eef/harness.yaml \
+  --ak harness_mixins=mixins/stitched_multiview.yaml
+```
+
+You can also explicitly export a flat JSON/YAML dict via `rua harness export` or `scripts/export_inline_harness.py`:
+
+```bash
+rua harness export harnesses/direct_eef/harness.yaml \
   --mixin mixins/python_scratchpad.yaml \
-  --name direct_eef_with_python
+  --name direct_eef_with_python --strict-portable
 ```
 
 ## Testing
