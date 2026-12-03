@@ -52,21 +52,39 @@ rua harness preview harnesses/stitched_multiview/harness.yaml \
 Run a single local episode against an ephemeral Mock adapter or a warm `rua-server` (`--server-url http://127.0.0.1:8765`, e.g. over SSH port-forwarding to a GPU box), then inspect the ATIF trajectory with `harbor view`:
 
 ```bash
+# Built-in robot-1 runtime
 rua dev --harness harnesses/direct_eef/harness.yaml \
   --mixin mixins/stitched_multiview.yaml \
   --model openai/gpt-5.4 \
   --server-url http://127.0.0.1:8765 \
   --task libero_spatial/0 --seed 0
+
+# External MCP agent (codex | claude-code | opencode) over multimodal rua-mcp
+rua dev --agent codex \
+  --harness harnesses/direct_eef/harness.yaml \
+  --mixin mixins/stitched_multiview.yaml \
+  --model openai/gpt-5.4 \
+  --base-url https://api.highwayapi.ai/openai/v1 \
+  --server-url http://127.0.0.1:8765 \
+  --task libero_spatial/0 --seed 0
 ```
 
 ### 3. Remote Harbor Server / Production Submission (auto-inline)
-`harbor run --server https://harbor.pokebot.tech` automatically flattens local `harness` YAML paths and `harness_mixins` into a self-contained inline dict before submitting (rejecting non-portable local `.py` hooks early):
+`harbor run --server https://harbor.pokebot.tech` automatically flattens local `harness` / `harness_mixins` (`robot-1`) and `rua_harness` / `rua_harness_mixins` (external MCP agents like `codex`) into self-contained inline dicts before submitting (rejecting non-portable local `.py` hooks early):
 
 ```bash
+# robot-1
 harbor run --server https://harbor.pokebot.tech \
   -c job.yaml --agent robot-1 --model openai/gpt-5.4 \
   --ak harness=harnesses/direct_eef/harness.yaml \
   --ak harness_mixins=mixins/stitched_multiview.yaml
+
+# External MCP agent (e.g. Codex) on the exact same RUA benchmark tasks
+harbor run --server https://harbor.pokebot.tech \
+  -c job.yaml --agent codex --model openai/gpt-5.4 \
+  --ak skip_install=true \
+  --ak rua_harness=harnesses/direct_eef/harness.yaml \
+  --ak rua_harness_mixins=mixins/stitched_multiview.yaml
 ```
 
 You can also explicitly export a flat JSON/YAML dict via `rua harness export` or `scripts/export_inline_harness.py`:
