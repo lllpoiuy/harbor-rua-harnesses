@@ -32,6 +32,7 @@ class TrajectoryAct:
     sampling = ModelSamplingConfig(parallel_tool_calls=False, preserve_reasoning_in_history=True)
 
     def __init__(self, config=None):
+        self.config = config
         root = Path(__file__).parent
         self.system = (root / "system.txt").read_text()
         self.tools = json.loads((root / "tools.json").read_text())
