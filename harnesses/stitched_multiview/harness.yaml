@@ -14,10 +14,10 @@ requirements:
 
 observation:
   image_layout: interleaved_labeled
-  image_transform: builtin:stitch_cameras_horizontal
+  image_transform: ./stitch_transform.py:stitch_cameras_horizontal
 
 context:
-  messages_transform: builtin:keep_first_and_latest_image
+  messages_transform: ./stitch_transform.py:keep_first_and_latest_image
 
 sampling:
   preserve_reasoning_in_history: false

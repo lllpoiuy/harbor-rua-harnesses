@@ -478,13 +478,29 @@ def test_mixins_composition_and_export_inline_script(tmp_path: Path) -> None:
     assert cap_flat["runtime"]["check_imports"] == ["numpy", "PIL"]
     assert cap_flat["runtime"]["python_packages"] == ["numpy", "pillow"]
 
-    # 4. Every catalog harness & stitched_multiview mixin exports cleanly without local .py hooks
-    from harbor_rua.harness import find_local_file_hooks
+    # 4. Every catalog harness & stitched_multiview mixin exports and bundles cleanly for container execution
+    from harbor_rua.harness import (
+        bundle_local_hooks,
+        find_local_file_hooks,
+        has_harness_bundle,
+        materialize_harness_bundle,
+    )
 
     for yaml_path in sorted(HARNESSES_DIR.rglob("*.yaml")):
         flat = resolve_harness_dict(yaml_path)
-        assert find_local_file_hooks(flat) == [], (
-            f"{yaml_path} has non-portable local hooks: {find_local_file_hooks(flat)}"
-        )
+        if find_local_file_hooks(flat):
+            bundled = bundle_local_hooks(flat, source_root=yaml_path.parent)
+            assert has_harness_bundle(bundled)
+            mat, base_dir = materialize_harness_bundle(
+                bundled, tmp_path / f"mat_{yaml_path.parent.name}"
+            )
+            assert load_harness(mat, base_dir=base_dir).name == flat["name"]
+
     composed_flat = resolve_harness_dict(composed_yaml)
-    assert find_local_file_hooks(composed_flat) == []
+    assert find_local_file_hooks(composed_flat)
+    composed_bundled = bundle_local_hooks(composed_flat)
+    assert has_harness_bundle(composed_bundled)
+    mat_comp, comp_base = materialize_harness_bundle(
+        composed_bundled, tmp_path / "mat_composed"
+    )
+    assert load_harness(mat_comp, base_dir=comp_base).name == "direct_eef_stitched_python"

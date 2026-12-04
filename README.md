@@ -69,8 +69,8 @@ rua dev --agent codex \
   --task libero_spatial/0 --seed 0
 ```
 
-### 3. Remote Harbor Server / Production Submission (auto-inline)
-`harbor run --server https://harbor.pokebot.tech` automatically flattens local `harness` / `harness_mixins` (`robot-1`) and `rua_harness` / `rua_harness_mixins` (external MCP agents like `codex`) into self-contained inline dicts before submitting (rejecting non-portable local `.py` hooks early):
+### 3. Remote Harbor Server / Production Submission (auto-inline & auto-bundle)
+`harbor run --server https://harbor.pokebot.tech` automatically flattens local `harness` / `harness_mixins` (`robot-1`) and `rua_harness` / `rua_harness_mixins` (external MCP agents like `codex`), bundles any referenced local `.py` hooks/helpers into `metadata._harbor_rua_bundle`, and switches `robot-1` to isolated `execution_mode="container"` automatically:
 
 ```bash
 # robot-1
@@ -87,12 +87,12 @@ harbor run --server https://harbor.pokebot.tech \
   --ak rua_harness_mixins=mixins/stitched_multiview.yaml
 ```
 
-You can also explicitly export a flat JSON/YAML dict via `rua harness export` or `scripts/export_inline_harness.py`:
+You can also explicitly export a self-contained flat JSON/YAML dict (local `.py` hooks are bundled automatically) via `rua harness export` or `scripts/export_inline_harness.py`:
 
 ```bash
 rua harness export harnesses/direct_eef/harness.yaml \
   --mixin mixins/python_scratchpad.yaml \
-  --name direct_eef_with_python --strict-portable
+  --name direct_eef_with_python
 ```
 
 ## Testing
