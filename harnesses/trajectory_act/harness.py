@@ -17,6 +17,14 @@ from harbor_rua.harness.protocol import (
 from harbor_rua.harness.spec import ModelSamplingConfig
 
 
+class InvalidTargets(ValueError):
+    """A recoverable refusal before a robot action exists."""
+
+
+class CapabilityFailure(RuntimeError):
+    """The model violated the trajectory_act single-call protocol."""
+
+
 class TrajectoryAct:
     name = "trajectory_act"
     response_mode = "tool_calls"
@@ -76,24 +84,22 @@ class TrajectoryAct:
         schema = next((t["function"] for t in self.tools if t["function"]["name"] == tool_name), None)
         if schema is None:
             raise ValueError(f"Unknown tool {tool_name!r}")
-        if not isinstance(arguments, dict):
-            raise ValueError("Expected an object")
-        if tool_name == "finished" and arguments:
-            raise ValueError("finished takes no arguments")
+        if tool_name == "finished" and arguments != {}:
+            raise InvalidTargets("finished requires an empty argument object")
         if tool_name == "act":
-            if not arguments or arguments.keys() - {"left", "right"}:
-                raise ValueError("act requires left and/or right arm targets")
+            if not isinstance(arguments, dict) or not arguments or arguments.keys() - {"left", "right"}:
+                raise InvalidTargets("act requires left and/or right arm targets")
             for target in arguments.values():
                 if not isinstance(target, dict) or not target or target.keys() - {"position", "orientation", "gripper"}:
-                    raise ValueError("Arm targets use position, orientation and/or gripper")
+                    raise InvalidTargets("Arm targets use position, orientation and/or gripper")
                 for key, value in target.items():
                     values = [value] if key == "gripper" else value
                     if not isinstance(values, list) or (key != "gripper" and len(values) != 3):
-                        raise ValueError("Pose components must contain three numbers")
+                        raise InvalidTargets("Pose components must contain three numbers")
                     if any(type(v) not in (float, int) or not np.isfinite(v) for v in values):
-                        raise ValueError("Targets must be finite numbers")
+                        raise InvalidTargets("Targets must be finite numbers")
                     if key == "gripper" and not 0 <= value <= 1:
-                        raise ValueError("gripper must be between 0 and 1")
+                        raise InvalidTargets("gripper must be between 0 and 1")
         action = {"request_id": uuid4().hex}
         if tool_name == "finished":
             action.update(kind="control", op="finish")
@@ -120,14 +126,24 @@ class TrajectoryAct:
 
     def parse_response(self, assistant_text, tool_calls, spec, *, state_version=None):
         if len(tool_calls) != 1:
-            raise ValueError("Expected exactly one act or finished tool call")
+            raise CapabilityFailure("Expected exactly one act or finished tool call")
         call = tool_calls[0]
         function = call["function"]
+        name = function["name"]
         args = function["arguments"]
-        if isinstance(args, str):
-            args = json.loads(args)
-        directive = self.compile_call(function["name"], args, spec, state_version=state_version)
-        return [ParsedInvocation(call["id"], function["name"], args, directive)]
+        try:
+            if isinstance(args, str):
+                try:
+                    args = json.loads(args)
+                except ValueError:
+                    raise InvalidTargets("Tool arguments are not valid JSON") from None
+            if name not in ("act", "finished"):
+                raise CapabilityFailure("Expected act targets or finished() without arguments")
+            directive = self.compile_call(name, args, spec, state_version=state_version)
+        except InvalidTargets as exc:
+            text = f"Action rejected; neither arm moved. Error: {exc}"
+            directive = CompiledDirective(kind="custom_handler", handler=lambda *_: text)
+        return [ParsedInvocation(call["id"], name, args if isinstance(args, dict) else {}, directive)]
 
     def format_tool_result(self, invocation, receipts):
         for receipt in receipts:
@@ -137,7 +153,16 @@ class TrajectoryAct:
 
     def prepare_messages(self, messages):
         merged = []
-        for message in messages:
+        observation = []
+        for index, message in enumerate(messages):
+            if message["role"] == "user":
+                observation = [part for part in message["content"]
+                               if not part.get("text", "").startswith("### Goal\n")]
+            if (message["role"] == "tool" and isinstance(message["content"], str)
+                    and message["content"].startswith("Action rejected; neither arm moved. Error:")
+                    and (index + 1 == len(messages) or messages[index + 1]["role"] != "user")):
+                # Argument rejection produces no new sim frame. Reuse the same decision observation.
+                message = {**message, "content": [{"type": "text", "text": message["content"]}, *observation]}
             if message["role"] == "assistant" and "_native_record" in message:
                 history = []
                 for item in message["_native_record"]:
