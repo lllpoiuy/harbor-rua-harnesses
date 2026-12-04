@@ -44,7 +44,7 @@ class TrajectoryAct:
         self.observation = obs
         parts = []
         if turn_index == 0:
-            parts.append(TextPart(f"### Goal\n{instruction or obs.instruction}\n\n"))
+            parts.append(TextPart(f"### Goal\n{obs.instruction or instruction}\n\n"))
         for camera, label in (("head", "Head"), ("left_wrist", "Left wrist"),
                               ("right_wrist", "Right wrist")):
             data = (camera_images or {}).get(camera)
