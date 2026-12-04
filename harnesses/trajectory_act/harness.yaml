@@ -1,0 +1,10 @@
+schema_version: rua-harness.v1
+name: trajectory_act
+version: "0.1.0"
+description: Dual-arm absolute grasp-center commands with full multimodal history.
+plugin: harness.py:TrajectoryAct
+requirements:
+  required_actions: [pose, control]
+  min_arms: 2
+  max_arms: 2
+  requires_cameras: true

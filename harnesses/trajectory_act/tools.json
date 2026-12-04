@@ -1,0 +1,90 @@
+[
+  {
+    "type": "function",
+    "function": {
+      "name": "act",
+      "description": "Set absolute end-effector and/or normalized gripper targets for the selected arms. Omitted pose components hold their action-start values; omitted gripper retains its previous command. Specified targets start together.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "left": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "position": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Absolute grasp-center [x,y,z], meters."
+              },
+              "orientation": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Absolute fixed-axis XYZ [roll/pi,pitch/pi,yaw/pi]."
+              },
+              "gripper": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Absolute normalized opening target: 0 fully closed, 1 fully open; intermediate values are allowed."
+              }
+            }
+          },
+          "right": {
+            "type": "object",
+            "additionalProperties": false,
+            "minProperties": 1,
+            "properties": {
+              "position": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Absolute grasp-center [x,y,z], meters."
+              },
+              "orientation": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Absolute fixed-axis XYZ [roll/pi,pitch/pi,yaw/pi]."
+              },
+              "gripper": {
+                "type": "number",
+                "minimum": 0,
+                "maximum": 1,
+                "description": "Absolute normalized opening target: 0 fully closed, 1 fully open; intermediate values are allowed."
+              }
+            }
+          }
+        },
+        "additionalProperties": false,
+        "minProperties": 1
+      }
+    }
+  },
+  {
+    "type": "function",
+    "function": {
+      "name": "finished",
+      "description": "End this task when the observations support that the goal is achieved.",
+      "parameters": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      }
+    }
+  }
+]
