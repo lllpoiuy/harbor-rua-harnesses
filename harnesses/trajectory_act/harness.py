@@ -138,6 +138,16 @@ class TrajectoryAct:
     def prepare_messages(self, messages):
         merged = []
         for message in messages:
+            if message["role"] == "assistant" and "_native_record" in message:
+                history = []
+                for item in message["_native_record"]:
+                    if item["type"] == "reasoning":
+                        history.append({k: v for k, v in item.items() if k != "status"})
+                    elif item["type"] == "function_call":
+                        history.append({k: item[k] for k in ("type", "call_id", "name", "arguments")})
+                    else:
+                        history.append(item)
+                message = {**message, "_native_record": history}
             if message["role"] == "user" and merged and merged[-1]["role"] == "tool":
                 previous = merged.pop()
                 error = previous["content"]
