@@ -17,9 +17,11 @@ from harbor_rua.contracts import (
     ArmFeedback,
     CameraObservation,
     CameraSpec,
+    ControlAction,
     ControlCapabilities,
     DeviceSpec,
     EmbodimentSpec,
+    ExecutionReceipt,
     PoseAction,
     PoseSE3,
     ResetParams,
@@ -503,4 +505,274 @@ def test_mixins_composition_and_export_inline_script(tmp_path: Path) -> None:
     mat_comp, comp_base = materialize_harness_bundle(
         composed_bundled, tmp_path / "mat_composed"
     )
-    assert load_harness(mat_comp, base_dir=comp_base).name == "direct_eef_stitched_python"
+    assert (
+        load_harness(mat_comp, base_dir=comp_base).name == "direct_eef_stitched_python"
+    )
+
+
+def test_trajectory_act_robodojo_protocol_partial_hold_and_rejections() -> None:
+    single_spec = MockArmAdapter().spec()
+    dojo_spec, dojo_obs = _make_robodojo_dual_arm_spec_and_obs()
+
+    traj = load_harness(HARNESSES_DIR / "trajectory_act" / "harness.yaml")
+    assert traj.name == "trajectory_act"
+    assert traj.response_mode == "tool_calls"
+    assert traj.sampling.parallel_tool_calls is False
+    assert traj.sampling.max_consecutive_format_errors == 20
+
+    # Verify modal top-down grasp gimbal-lock orientation matches scipy as_euler("xyz") / pi
+    top_down_obs = dojo_obs.model_copy(
+        update={
+            "devices": {
+                **dojo_obs.devices,
+                "left_arm": dojo_obs.devices["left_arm"].model_copy(
+                    update={
+                        "grasp_site_pose": PoseSE3(
+                            position=(-0.30, 0.05, 0.90),
+                            quaternion=(0.5, -0.5, 0.5, 0.5),
+                        )
+                    }
+                ),
+            }
+        }
+    )
+    fmt_td = traj.format_observation(top_down_obs, dojo_spec, turn_index=1)
+    assert isinstance(fmt_td, FormattedObservation)
+    td_state = json.loads(
+        [p.text for p in fmt_td.parts if isinstance(p, TextPart)][-1].removeprefix(
+            "\nState: "
+        )
+    )
+    assert td_state["left"]["ee_pose"][3:] == [-0.5, 0.5, 0.0]
+
+    with pytest.raises(CompatibilityError):
+        check_compatibility(traj.requirements(), single_spec)
+    check_compatibility(traj.requirements(), dojo_spec)
+
+    # Tool schemas: exact act + finished
+    schemas = traj.tool_schemas(dojo_spec)
+    assert [s["function"]["name"] for s in schemas] == ["act", "finished"]
+    act_props = schemas[0]["function"]["parameters"]["properties"]
+    assert set(act_props.keys()) == {"left", "right"}
+    assert set(act_props["left"]["properties"].keys()) == {
+        "position",
+        "orientation",
+        "gripper",
+    }
+
+    # Turn 0 prefers obs.detailed_instruction > obs.instruction > placeholder instruction.md
+    detailed_obs = dojo_obs.model_copy(
+        update={
+            "detailed_instruction": "Pass the cup.\n\nDetailed steps.\n\n## Failure thresholds\n- Do not lift."
+        }
+    )
+    fmt_detailed = traj.format_observation(
+        detailed_obs,
+        dojo_spec,
+        instruction="Generic task wrapper placeholder.",
+        turn_index=0,
+    )
+    assert isinstance(fmt_detailed, FormattedObservation)
+    assert isinstance(fmt_detailed.parts[0], TextPart)
+    assert (
+        fmt_detailed.parts[0].text
+        == "### Goal\nPass the cup.\n\nDetailed steps.\n\n## Failure thresholds\n- Do not lift.\n\n"
+    )
+
+    # Turn 0 falls back to obs.instruction over generic instruction.md when detailed_instruction is None
+    fmt0 = traj.format_observation(
+        dojo_obs,
+        dojo_spec,
+        instruction="Generic task wrapper placeholder.",
+        turn_index=0,
+    )
+    assert isinstance(fmt0, FormattedObservation)
+    assert isinstance(fmt0.parts[0], TextPart)
+    assert (
+        fmt0.parts[0].text
+        == "### Goal\nPass the cup from the right hand to the left hand.\n\n"
+    )
+    text_parts0 = [p.text for p in fmt0.parts if isinstance(p, TextPart)]
+    assert text_parts0[1:4] == [
+        "Head camera: ",
+        "Left wrist camera: ",
+        "Right wrist camera: ",
+    ]
+    assert text_parts0[-1].startswith("\nState: {")
+    parsed_state = json.loads(text_parts0[-1].removeprefix("\nState: "))
+    assert set(parsed_state.keys()) == {"left", "right"}
+    assert len(parsed_state["left"]["ee_pose"]) == 6
+    assert parsed_state["left"]["gripper"] == pytest.approx(1.0)
+    assert parsed_state["right"]["gripper"] == pytest.approx(0.5)
+
+    # Turn 1 omits ### Goal
+    fmt1 = traj.format_observation(
+        dojo_obs,
+        dojo_spec,
+        instruction="Stack the cups.",
+        turn_index=1,
+    )
+    assert isinstance(fmt1, FormattedObservation)
+    assert isinstance(fmt1.parts[0], TextPart)
+    assert fmt1.parts[0].text == "Head camera: "
+
+    # Partial pose hold: left position-only holds orientation; right gripper-only holds pose
+    # Note: RoboDojo adapter uses 0.155 m tool offset while trajectory_act uses 0.1501 m URDF center,
+    # so PoseAction shifts +0.0049 m along the tool +X axis so the resulting flange matches 0.1501 m exactly.
+    from harbor_rua.codecs.orientation import quat_to_rotmat
+
+    invs = traj.parse_response(
+        "",
+        [
+            {
+                "id": "call-1",
+                "type": "function",
+                "function": {
+                    "name": "act",
+                    "arguments": json.dumps(
+                        {
+                            "left": {"position": [0.1, 0.2, 0.3]},
+                            "right": {"gripper": 0.25},
+                        }
+                    ),
+                },
+            }
+        ],
+        dojo_spec,
+        state_version=0,
+    )
+    assert len(invs) == 1
+    act = invs[0].directive.action
+    assert isinstance(act, PoseAction)
+    assert validate_robot_action(act, dojo_spec) is None
+    assert act.arms["left_arm"].pose is not None
+    rot_left = quat_to_rotmat(dojo_obs.devices["left_arm"].grasp_site_pose.quaternion)
+    expected_adapter_pos = tuple(
+        c + (0.155 - 0.1501) * rot_left[i][0] for i, c in enumerate((0.1, 0.2, 0.3))
+    )
+    assert act.arms["left_arm"].pose.position == pytest.approx(
+        expected_adapter_pos, abs=1e-6
+    )
+    assert act.arms["left_arm"].pose.quaternion == pytest.approx(
+        dojo_obs.devices["left_arm"].grasp_site_pose.quaternion
+    )
+    assert act.arms["left_arm"].gripper is None
+    assert act.arms["right_arm"].pose is None
+    assert act.arms["right_arm"].gripper == pytest.approx(0.25)
+
+    # Accepted receipt formats as empty string (no extra prose before observation)
+    ok_receipt = ExecutionReceipt(
+        request_id=act.request_id, accepted=True, status="reached"
+    )
+    assert traj.format_tool_result(invs[0], [ok_receipt]) == ""
+
+    # Invalid arguments, multi-tool, and unknown tools raise ValueError for robot-1 retry recovery
+    with pytest.raises(ValueError, match="gripper must be between 0 and 1"):
+        traj.parse_response(
+            "",
+            [
+                {
+                    "id": "call-bad",
+                    "type": "function",
+                    "function": {
+                        "name": "act",
+                        "arguments": '{"left":{"gripper":2}}',
+                    },
+                }
+            ],
+            dojo_spec,
+            state_version=0,
+        )
+    with pytest.raises(ValueError, match="exactly one act or finished"):
+        traj.parse_response(
+            "",
+            [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "finished", "arguments": "{}"},
+                },
+                {
+                    "id": "c2",
+                    "type": "function",
+                    "function": {"name": "finished", "arguments": "{}"},
+                },
+            ],
+            dojo_spec,
+            state_version=0,
+        )
+    with pytest.raises(ValueError, match="Expected act targets"):
+        traj.parse_response(
+            "",
+            [
+                {
+                    "id": "c1",
+                    "type": "function",
+                    "function": {"name": "bogus", "arguments": "{}"},
+                }
+            ],
+            dojo_spec,
+            state_version=0,
+        )
+
+    # Server-side rejection receipt formats with upstream rejection prefix
+    rej_receipt = ExecutionReceipt(
+        request_id=act.request_id,
+        accepted=False,
+        status="rejected",
+        stop_reason="ik failed",
+    )
+    assert (
+        traj.format_tool_result(invs[0], [rej_receipt])
+        == "Action rejected; neither arm moved. Error: ik failed"
+    )
+
+    # finished({}) compiles to finish control action
+    fin_invs = traj.parse_response(
+        "",
+        [
+            {
+                "id": "call-fin",
+                "type": "function",
+                "function": {"name": "finished", "arguments": "{}"},
+            }
+        ],
+        dojo_spec,
+        state_version=0,
+    )
+    assert len(fin_invs) == 1
+    assert isinstance(fin_invs[0].directive.action, ControlAction)
+    assert fin_invs[0].directive.action.op == "finish"
+
+    # Real RoboDojoAdapter-style robot_root spec: world-frame PoseAction passes validator cleanly
+    robot_root_spec = dojo_spec.model_copy(
+        update={
+            "devices": [
+                DeviceSpec(
+                    name="left_arm",
+                    kind="arm",
+                    control_frame="robot_root",
+                    grasp_site="left_gripper_tool",
+                    workspace_min_m=(-0.10, -0.10, -0.25),
+                    workspace_max_m=(0.85, 0.70, 0.65),
+                ),
+                DeviceSpec(
+                    name="right_arm",
+                    kind="arm",
+                    control_frame="robot_root",
+                    grasp_site="right_gripper_tool",
+                    workspace_min_m=(-0.10, -0.70, -0.25),
+                    workspace_max_m=(0.85, 0.10, 0.65),
+                ),
+            ]
+        }
+    )
+    rr_dir = traj.compile_call(
+        "act",
+        {"left": {"position": [-0.25, 0.15, 0.95], "orientation": [0.0, 0.5, 0.25]}},
+        robot_root_spec,
+        state_version=0,
+    )
+    assert isinstance(rr_dir.action, PoseAction)
+    assert rr_dir.action.arms["left_arm"].frame == "world"
+    assert validate_robot_action(rr_dir.action, robot_root_spec) is None
